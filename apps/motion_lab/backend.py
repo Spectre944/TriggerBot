@@ -9,8 +9,10 @@ from PySide6.QtCore import Property as _P
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal, Slot
 
 from src.processing import MotionConfig, MotionDetector, MotionState
+from src.processing.visualize import mask_image
+from src.qt_detector import DetectorSettings
 from src.qt_props import ro_property, rw_property
-from src.qt_utils import FrameProvider, load_bgr, load_bgra, upscale_nearest
+from src.qt_utils import FrameProvider, load_bgr, load_bgra
 from src.sources import StaticScene, make_background, make_target_sprite
 
 STATE_RU = {
@@ -36,19 +38,8 @@ class MotionLabBackend(QObject):
         self._custom_sprite_path: str | None = None
 
         # ---- детектор
-        d = MotionConfig()
-        self._sensitivity = d.sensitivity
-        self._zone_radius = d.zone_radius
-        self._min_area = d.min_area
-        self._confirm_frames = d.confirm_frames
-        self._fire_delay = d.fire_delay_ms
-        self._cooldown = d.cooldown_ms
-        self._rearm_on_calm = d.rearm_on_calm
-        self._compensate = d.compensate_camera
-        self._ignore_camera = d.ignore_camera_motion
-        self._camera_limit = d.camera_limit
-        self._downscale = d.downscale
-        self.detector = MotionDetector(d)
+        self.detector = MotionDetector(MotionConfig())
+        self._settings = DetectorSettings(self.detector, parent=self)
 
         # ---- симуляция
         self._lab_fps = 60
@@ -99,18 +90,8 @@ class MotionLabBackend(QObject):
         self._timer.start(int(1000 / self._lab_fps))
 
     # =============================================================== properties
-    # --- детектор (изменение сразу уходит в конфиг)
-    sensitivity = rw_property(float, "_sensitivity", configChanged, "configChanged", "_sync_config")
-    zoneRadius = rw_property(int, "_zone_radius", configChanged, "configChanged", "_sync_config")
-    minArea = rw_property(float, "_min_area", configChanged, "configChanged", "_sync_config")
-    confirmFrames = rw_property(int, "_confirm_frames", configChanged, "configChanged", "_sync_config")
-    fireDelayMs = rw_property(float, "_fire_delay", configChanged, "configChanged", "_sync_config")
-    cooldownMs = rw_property(float, "_cooldown", configChanged, "configChanged", "_sync_config")
-    rearmOnCalm = rw_property(bool, "_rearm_on_calm", configChanged, "configChanged", "_sync_config")
-    compensateCamera = rw_property(bool, "_compensate", configChanged, "configChanged", "_sync_config")
-    ignoreCamera = rw_property(bool, "_ignore_camera", configChanged, "configChanged", "_sync_config")
-    cameraLimit = rw_property(float, "_camera_limit", configChanged, "configChanged", "_sync_config")
-    downscale = rw_property(int, "_downscale", configChanged, "configChanged", "_sync_config")
+    # --- детектор: все настройки в отдельном объекте (общем с Live Trigger)
+    settings = _P(QObject, lambda s: s._settings, constant=True)
 
     # --- симуляция
     labFps = rw_property(int, "_lab_fps", configChanged, "configChanged", "_restart_timer")
@@ -148,7 +129,6 @@ class MotionLabBackend(QObject):
     spriteY = _P(float, lambda s: s.scene.sprite.y, notify=geometryChanged)
     spriteVisible = _P(bool, lambda s: s.scene.sprite.visible, notify=geometryChanged)
     passActive = _P(bool, lambda s: s._pass_active, notify=geometryChanged)
-    pixelThreshold = _P(int, lambda s: s.detector.config.pixel_threshold, notify=configChanged)
 
     # --- статистика
     frameId = ro_property(int, "_frame_id", frameChanged)
@@ -230,17 +210,6 @@ class MotionLabBackend(QObject):
         self._t0 = time.perf_counter()
         self.frameChanged.emit()
 
-    @Slot()
-    def resetDetectorDefaults(self) -> None:
-        d = MotionConfig()
-        for name, val in [("sensitivity", d.sensitivity), ("zoneRadius", d.zone_radius),
-                          ("minArea", d.min_area), ("confirmFrames", d.confirm_frames),
-                          ("fireDelayMs", d.fire_delay_ms), ("cooldownMs", d.cooldown_ms),
-                          ("rearmOnCalm", d.rearm_on_calm), ("compensateCamera", d.compensate_camera),
-                          ("ignoreCamera", d.ignore_camera_motion), ("cameraLimit", d.camera_limit),
-                          ("downscale", d.downscale)]:
-            self.setProperty(name, val)
-
     @Slot(QUrl)
     @Slot(str)
     def loadBackground(self, url) -> None:
@@ -290,22 +259,6 @@ class MotionLabBackend(QObject):
         self._publish_scene()
 
     # ================================================================ internals
-    def _sync_config(self) -> None:
-        c = self.detector.config
-        c.sensitivity = float(self._sensitivity)
-        c.zone_radius = int(self._zone_radius)
-        c.min_area = float(self._min_area)
-        c.confirm_frames = int(self._confirm_frames)
-        c.fire_delay_ms = float(self._fire_delay)
-        c.cooldown_ms = float(self._cooldown)
-        c.rearm_on_calm = bool(self._rearm_on_calm)
-        c.compensate_camera = bool(self._compensate)
-        c.ignore_camera_motion = bool(self._ignore_camera)
-        c.camera_limit = float(self._camera_limit)
-        if c.downscale != int(self._downscale):
-            c.downscale = int(self._downscale)
-            self.detector.reset(keep_stats=True)
-
     def _restart_timer(self) -> None:
         self._timer.start(int(1000 / max(1, self._lab_fps)))
 
@@ -365,7 +318,7 @@ class MotionLabBackend(QObject):
 
         # --- визуализация
         self.provider.set("roi", frame)
-        self.provider.set("mask", self._mask_image(res, frame.shape))
+        self.provider.set("mask", mask_image(res, frame.shape, self.detector.config.downscale))
 
         self._zone_pct = res.zone_ratio * 100
         self._ring_pct = res.ring_ratio * 100
@@ -406,24 +359,3 @@ class MotionLabBackend(QObject):
             f"#{n:<3} {now / 1000:7.2f}s  {'ПОПАЛ ' if hit else 'мимо  '}  зона {zone_ratio * 100:4.0f}%"
         )
         self.fired.emit(hit)
-
-    def _mask_image(self, res, shape) -> np.ndarray:
-        h, w = shape[:2]
-        out = np.zeros((h, w, 3), np.uint8)
-        if res.mask is None:
-            return out
-        k = max(1, self.detector.config.downscale)
-        diff = upscale_nearest(np.clip(res.diff * 3, 0, 255).astype(np.uint8), k)
-        mask = upscale_nearest(res.mask, k)
-        mh, mw = min(h, mask.shape[0]), min(w, mask.shape[1])
-        out[:mh, :mw] = diff[:mh, :mw, None] // 3            # тусклая разница
-        if res.fired:
-            color = (60, 60, 255)      # красный
-        elif res.camera_motion:
-            color = (150, 150, 150)    # серый: подавлено как движение камеры
-        elif res.motion:
-            color = (60, 200, 255)     # жёлтый: движение в зоне
-        else:
-            color = (120, 220, 90)     # зелёный: изменённые пиксели
-        out[:mh, :mw][mask[:mh, :mw]] = color
-        return out

@@ -34,8 +34,12 @@ class ScreenSource:
         self._cap.start()
         return self
 
-    def read(self) -> Optional[np.ndarray]:
-        frame, _ts = self._cap.read_latest()
+    def read(self, timeout: Optional[float] = None) -> Optional[np.ndarray]:
+        """timeout=None — неблокирующе (самый свежий кадр или None); иначе ждём новый кадр."""
+        if timeout is None:
+            frame, _ts = self._cap.read_latest()
+        else:
+            frame, _ts = self._cap.read(timeout=timeout)
         return frame
 
     def stop(self) -> None:
@@ -52,8 +56,10 @@ class DemoSource:
 
     def __init__(self, w: int = 400, h: int = 300, fps: int = 60):
         self.size = (w, h)
+        self.fps = fps
         self._bg = make_background(w, h, seed=3)
         self._t0 = time.perf_counter()
+        self._next = 0.0
 
     @staticmethod
     def available() -> bool:
@@ -62,7 +68,16 @@ class DemoSource:
     def start(self) -> "DemoSource":
         return self
 
-    def read(self) -> Optional[np.ndarray]:
+    def read(self, timeout: Optional[float] = None) -> Optional[np.ndarray]:
+        if timeout is not None:  # блокирующее чтение — выдерживаем заданный fps
+            now = time.perf_counter()
+            wait = self._next - now
+            if wait > timeout:
+                time.sleep(timeout)
+                return None
+            if wait > 0:
+                time.sleep(wait)
+            self._next = max(self._next, now) + 1.0 / max(1, self.fps)
         w, h = self.size
         t = time.perf_counter() - self._t0
         frame = self._bg.copy()
@@ -71,9 +86,9 @@ class DemoSource:
         cy = int(h / 2 + math.sin(t * 1.3) * h * 0.3)
         yy, xx = np.ogrid[:h, :w]
         frame[(xx - cx) ** 2 + (yy - cy) ** 2 < 18 ** 2] = (40, 60, 220)
-        # прямоугольник туда-сюда
-        rx = int((math.sin(t * 0.7) * 0.5 + 0.5) * (w - 40))
-        frame[h - 70:h - 20, rx:rx + 40] = (230, 200, 40)
+        # прямоугольник туда-сюда через центр (проходит под прицелом)
+        rx = int((math.sin(t * 1.1) * 0.5 + 0.5) * (w - 40))
+        frame[h // 2 - 30:h // 2 + 30, rx:rx + 40] = (230, 200, 40)
         return frame
 
     def stop(self) -> None:
