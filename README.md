@@ -13,13 +13,23 @@ src/
   processing/
     diff_blend.py       difference_blend(): |A - B|, усиление, порог, бинарная маска
     motion.py           MotionDetector: детекция движения под прицелом
+    visualize.py        картинка маски изменений для отладки
+  user_io.py            Mouse: клик через SendInput, удержание, фоновый поток
+  hotkeys.py            глобальные клавиши через GetAsyncKeyState
+  region.py             область экрана из текста
+  trigger_engine.py     поток «захват -> детектор -> клик»
   qt_utils.py           numpy <-> QImage, провайдер картинок для QML
+  qt_detector.py        настройки детектора как Qt-объект (общие для приложений)
 apps/
+  common/qml/           общие QML-компоненты (настройки детектора, слайдеры)
   diff_blend/           отдельное приложение Difference Blend (Python + QML)
   motion_lab/           лаборатория детектора на статической картинке (Python + QML)
+  live_trigger/         живой режим: захват области экрана + клик мышью
 testing/
   benchmark.py          замер FPS захвата
-  test_motion.py        тесты детектора (pytest)
+  test_motion.py        тесты детектора
+  test_io.py            тесты мыши, разбора области и клавиш
+  test_engine.py        тесты рабочего цикла
 ```
 
 ## Difference Blend
@@ -81,6 +91,61 @@ from src.processing import MotionConfig, MotionDetector
 det = MotionDetector(MotionConfig(sensitivity=70, fire_delay_ms=30), on_fire=lambda t: ...)
 result = det.process(frame_bgr, now_ms)   # result.fired, result.state, result.zone_ratio ...
 ```
+
+## Live Trigger
+
+```
+python -m apps.live_trigger                          # область из сохранённых настроек
+python -m apps.live_trigger "center 200x200"         # область текстом
+python -m apps.live_trigger "860,440,200,200" --start
+python -m apps.live_trigger --demo --dry --start     # проверка без игры и без кликов
+```
+
+Форматы области (координаты в физических пикселях экрана):
+
+| Текст | Что значит |
+|---|---|
+| `100,200,400,300` или `100 200 400 300` | x, y, ширина, высота |
+| `400x300+100+200` | ширина×высота + x + y |
+| `100,200-500,500` | два угла |
+| `center 200x200`, `center 200`, `200x200` | по центру экрана (там обычно прицел) |
+| `full` | весь экран |
+
+Как пользоваться:
+
+1. Указать область и нажать «Старт». На экране появится рамка вокруг области: синяя — остановлено,
+   зелёная — работает, но выключено, красная — включено. Рамка рисуется снаружи области и в захват не попадает.
+2. Пока выключено, детектор всё равно работает и пишет «сработал (выкл.)» — удобно подобрать настройки.
+3. Включить: большая кнопка или **F8** прямо в игре. Режим «удержание» — кликает, только пока клавиша зажата
+   (можно поставить `mouse4`/`mouse5`).
+4. «Тестовый клик через 3 с» — проверить, что клик доходит до игры.
+
+Захват, детектор и клик работают в отдельном потоке, интерфейс обновляется ~30 раз в секунду и на
+задержку не влияет. Настройки сохраняются в `~/.triggerbot/live_trigger.json` при выходе.
+
+Если игра запущена от администратора, Windows не пропустит клики из обычного процесса (UIPI) —
+тогда и Live Trigger нужно запускать от администратора. Ошибка отправки показывается в окне.
+
+### Класс мыши (`src/user_io.py`)
+
+```python
+from src.user_io import Mouse
+
+mouse = Mouse(button="left", hold_ms=30, min_interval_ms=0)
+mouse.click()                 # блокирующий: нажать, подержать 30 мс, отпустить
+mouse.click_async()           # в фоновом потоке; если предыдущий ещё идёт — пропуск (False)
+mouse.click("right", hold_ms=50)
+with mouse.hold():            # держать ЛКМ внутри блока
+    ...
+mouse.dry_run = True          # только считать, не нажимать
+mouse.stats                   # clicks, simulated, skipped_busy, skipped_rate, errors, last_error
+mouse.close()                 # отпускает все нажатые кнопки
+```
+
+* `SendInput` с правильной раскладкой структуры `INPUT` для x64.
+* `timeBeginPeriod(1)` + добивка в цикле: удержание держится точно (иначе таймер Windows округляет до ~15.6 мс).
+* Кнопка отпускается всегда — даже если во время клика случилась ошибка, и при закрытии программы.
+* Не на Windows автоматически включается `DryRunBackend`: события записываются, но ничего не нажимается.
 
 ## Тесты
 

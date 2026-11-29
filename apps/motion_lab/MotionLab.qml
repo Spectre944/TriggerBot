@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import "../common/qml"
 
 ApplicationWindow {
     id: win
@@ -27,52 +28,6 @@ ApplicationWindow {
     readonly property color warnColor: "#ffc23d"
 
     // --------------------------------------------------------------- helpers
-    component SettingSlider: ColumnLayout {
-        id: ss
-        property string label
-        property real value
-        property real from: 0
-        property real to: 100
-        property real stepSize: 1
-        property int decimals: 0
-        property string suffix: ""
-        property string hint: ""
-        signal moved(real v)
-        Layout.fillWidth: true
-        spacing: 0
-        RowLayout {
-            Layout.fillWidth: true
-            Label { text: ss.label; color: win.muted; font.pixelSize: 12; Layout.fillWidth: true }
-            Label { text: ss.value.toFixed(ss.decimals) + ss.suffix; font.family: "monospace"; font.pixelSize: 12 }
-        }
-        Slider {
-            Layout.fillWidth: true
-            from: ss.from; to: ss.to; stepSize: ss.stepSize
-            value: ss.value
-            onMoved: ss.moved(value)
-            ToolTip.visible: ss.hint !== "" && hovered
-            ToolTip.text: ss.hint
-            ToolTip.delay: 600
-        }
-    }
-
-    component Section: Label {
-        font.bold: true
-        font.pixelSize: 13
-        topPadding: 6
-    }
-
-    component Divider: Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.line }
-
-    component Stat: RowLayout {
-        property string name
-        property string val
-        property color valColor: palette.text
-        Layout.fillWidth: true
-        Label { text: name; color: win.muted; font.pixelSize: 12; Layout.fillWidth: true }
-        Label { text: val; color: valColor; font.family: "monospace"; font.pixelSize: 12 }
-    }
-
     FileDialog {
         id: bgDialog
         title: "Картинка фона (скриншот игры)"
@@ -257,7 +212,7 @@ ApplicationWindow {
                         Rectangle { y: -10; x: -0.5; width: 1.5; height: 7; color: "white" }
                         Rectangle { y: 3; x: -0.5; width: 1.5; height: 7; color: "white" }
                         Rectangle {
-                            readonly property real r: (backend.zoneRadius + 0.5) * stage.s
+                            readonly property real r: (backend.settings.zoneRadius + 0.5) * stage.s
                             x: -r; y: -r; width: 2 * r; height: 2 * r
                             color: "transparent"
                             border.color: win.warnColor
@@ -394,7 +349,7 @@ ApplicationWindow {
                            valColor: backend.motion ? win.warnColor : palette.text }
                     Stat { name: "Изменение вокруг"; val: backend.ringPct.toFixed(1) + " %"
                            valColor: backend.cameraMotion ? "#9aa0ad" : palette.text }
-                    Stat { name: "Порог пикселя"; val: backend.pixelThreshold }
+                    Stat { name: "Порог пикселя"; val: backend.settings.pixelThreshold }
                 }
             }
 
@@ -429,9 +384,9 @@ ApplicationWindow {
                         // рамка зоны прицела
                         Rectangle {
                             readonly property real k: dbgImg.paintedWidth / Math.max(1, backend.roiW)
-                            readonly property real side: (2 * backend.zoneRadius + 1) * k
-                            x: (dbgImg.width - dbgImg.paintedWidth) / 2 + (Math.floor(backend.roiW / 2) - backend.zoneRadius) * k
-                            y: (dbgImg.height - dbgImg.paintedHeight) / 2 + (Math.floor(backend.roiH / 2) - backend.zoneRadius) * k
+                            readonly property real side: (2 * backend.settings.zoneRadius + 1) * k
+                            x: (dbgImg.width - dbgImg.paintedWidth) / 2 + (Math.floor(backend.roiW / 2) - backend.settings.zoneRadius) * k
+                            y: (dbgImg.height - dbgImg.paintedHeight) / 2 + (Math.floor(backend.roiH / 2) - backend.settings.zoneRadius) * k
                             width: side
                             height: side
                             color: "transparent"
@@ -462,86 +417,13 @@ ApplicationWindow {
                     width: settingsScroll.availableWidth
                     spacing: 6
 
-                    RowLayout {
+                    DetectorSettings {
                         Layout.fillWidth: true
-                        Section { text: "Детектор"; Layout.fillWidth: true }
-                        Button { text: "По умолчанию"; flat: true; onClicked: backend.resetDetectorDefaults() }
-                    }
-                    SettingSlider {
-                        label: "Чувствительность"
-                        hint: "Выше — реагирует на более слабое изменение яркости пикселя (меньше порог)"
-                        value: backend.sensitivity; from: 0; to: 100
-                        onMoved: (v) => backend.sensitivity = v
-                    }
-                    SettingSlider {
-                        label: "Радиус зоны прицела"; suffix: " px"
-                        hint: "Квадрат (2r+1) в центре окна, в котором ищем движение"
-                        value: backend.zoneRadius; from: 1; to: 40
-                        onMoved: (v) => backend.zoneRadius = v
-                    }
-                    SettingSlider {
-                        label: "Мин. площадь в зоне"; suffix: " %"
-                        hint: "Сколько пикселей зоны должно измениться, чтобы считать это движением"
-                        value: backend.minArea * 100; from: 1; to: 100
-                        onMoved: (v) => backend.minArea = v / 100
-                    }
-                    SettingSlider {
-                        label: "Подтверждение"; suffix: " кадр."
-                        hint: "Сколько кадров подряд должно быть движение — фильтр одиночных вспышек"
-                        value: backend.confirmFrames; from: 1; to: 10
-                        onMoved: (v) => backend.confirmFrames = v
-                    }
-                    SettingSlider {
-                        label: "Задержка выстрела"; suffix: " мс"
-                        hint: "Пауза между обнаружением и выстрелом"
-                        value: backend.fireDelayMs; from: 0; to: 500; stepSize: 5
-                        onMoved: (v) => backend.fireDelayMs = v
-                    }
-                    SettingSlider {
-                        label: "Кулдаун"; suffix: " мс"
-                        hint: "Минимальный интервал между выстрелами"
-                        value: backend.cooldownMs; from: 0; to: 2000; stepSize: 10
-                        onMoved: (v) => backend.cooldownMs = v
-                    }
-                    CheckBox {
-                        text: "Ждать покоя в зоне после выстрела"
-                        checked: backend.rearmOnCalm
-                        onToggled: backend.rearmOnCalm = checked
-                    }
-                    RowLayout {
-                        Label { text: "Уменьшение кадра"; color: win.muted; font.pixelSize: 12; Layout.fillWidth: true }
-                        ComboBox {
-                            model: ["1×", "2×", "4×"]
-                            currentIndex: [1, 2, 4].indexOf(backend.downscale)
-                            onActivated: (i) => backend.downscale = [1, 2, 4][i]
-                            implicitWidth: 80
-                        }
+                        settings: backend.settings
                     }
 
                     Divider {}
-                    Section { text: "Движение камеры" }
-                    CheckBox {
-                        text: "Компенсировать сдвиг камеры"
-                        checked: backend.compensateCamera
-                        onToggled: backend.compensateCamera = checked
-                        ToolTip.visible: hovered
-                        ToolTip.delay: 600
-                        ToolTip.text: "Фазовая корреляция: находит, насколько сдвинулся весь кадр, и вычитает этот сдвиг"
-                    }
-                    CheckBox {
-                        text: "Игнорировать, если меняется всё вокруг"
-                        checked: backend.ignoreCamera
-                        onToggled: backend.ignoreCamera = checked
-                    }
-                    SettingSlider {
-                        label: "Порог «меняется всё»"; suffix: " %"
-                        enabled: backend.ignoreCamera
-                        value: backend.cameraLimit * 100; from: 1; to: 100
-                        onMoved: (v) => backend.cameraLimit = v / 100
-                    }
-
-                    Divider {}
-                    Section { text: "Симуляция" }
+                    SectionLabel { text: "Симуляция" }
                     SettingSlider {
                         label: "Скорость цели"; suffix: " px/с"
                         value: backend.targetSpeed; from: 30; to: 2000; stepSize: 10
